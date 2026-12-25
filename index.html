@@ -197,6 +197,12 @@ input:focus, select:focus {
 #results {
   margin-top: 22px;
 }
+#results > a, #results > button {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 12px;
+}
 .result-row {
   border-bottom: 1px solid var(--border);
   padding: 13px 0;
@@ -632,13 +638,8 @@ footer {
   </div>
 </footer>
 
-<script>
-"use strict";
-
-const endpoints = {
-  mainnet: "https://solana.publicnode.com",
-  devnet: "https://api.devnet.solana.com"
-};
+<script type="module">
+import { inspectMint, authorityLabel } from "./inspector-evidence.mjs";
 
 const form = document.getElementById("token-form");
 const results = document.getElementById("results");
@@ -677,149 +678,77 @@ function addMessage(message, isError = false) {
   results.appendChild(p);
 }
 
-function formatSupply(amount, decimals) {
-  const digits = String(amount);
-  if (decimals === 0) return digits;
-
-  const padded = digits.padStart(decimals + 1, "0");
-
-  return padded.slice(0, -decimals) + "." +
-         padded.slice(-decimals);
-}
-
-async function rpc(endpoint, method, params) {
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    signal: AbortSignal.timeout(15000),
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: method,
-      params: params
-    })
+function addDownload(report) {
+  const download = document.createElement("button");
+  download.className = "button secondary";
+  download.type = "button";
+  download.textContent = "Download JSON evidence";
+  download.addEventListener("click", function () {
+    const blob = new Blob([JSON.stringify(report, null, 2) + "\n"], {
+      type: "application/json"
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "openguard-" + report.observation.network + "-" +
+      report.observation.mint + "-" + report.observation.slot + ".json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
-
-  if (!response.ok) {
-    throw new Error("RPC returned HTTP " + response.status);
-  }
-
-  const data = await response.json();
-
-  if (data.error) {
-    throw new Error(data.error.message || "RPC request failed");
-  }
-
-  return data.result;
+  results.appendChild(download);
 }
 
 form.addEventListener("submit", async function (event) {
   event.preventDefault();
-
+  if (button.disabled) return;
   const mint = mintInput.value.trim();
   const network = networkInput.value;
-
   results.replaceChildren();
-
-  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) {
-    addMessage("Enter a valid Solana mint address.", true);
-    return;
-  }
-
   button.disabled = true;
   button.textContent = "Inspecting...";
   addMessage("Requesting on-chain information...");
 
   try {
-    const result = await rpc(
-      endpoints[network],
-      "getAccountInfo",
-      [
-        mint,
-        {
-          encoding: "jsonParsed",
-          commitment: "confirmed"
-        }
-      ]
-    );
-
-    const account = result?.value;
-
-    if (!account) {
-      throw new Error(
-        "Account not found on the selected network."
-      );
-    }
-
-    const parsed = account.data?.parsed;
-    const program = account.data?.program;
-
-    if (
-      parsed?.type !== "mint" ||
-      !["spl-token", "spl-token-2022"].includes(program)
-    ) {
-      throw new Error(
-        "This address is not a supported token mint account."
-      );
-    }
-
-    const info = parsed.info;
-
+    const report = await inspectMint(mint, network);
+    const observation = report.observation;
     results.replaceChildren();
 
-    addResult("Mint address", mint);
-    addResult("Network", network);
-    addResult("Token program", program);
-    addResult(
-      "Total supply",
-      formatSupply(info.supply, info.decimals)
-    );
-    addResult("Decimals", info.decimals);
-    addResult(
-      "Mint authority",
-      info.mintAuthority ?? "None reported"
-    );
-    addResult(
-      "Freeze authority",
-      info.freezeAuthority ?? "None reported"
-    );
-    addResult("Observed slot", result.context.slot);
+    addResult("Mint address", observation.mint);
+    addResult("Network", observation.network);
+    addResult("Token program", report.tokenProgram.parser);
+    addResult("Program owner", report.tokenProgram.owner);
+    addResult("Total supply", report.supply.display);
+    addResult("Decimals", report.supply.decimals);
+    addResult("Mint authority", authorityLabel(report.authorities.mint));
+    addResult("Freeze authority", authorityLabel(report.authorities.freeze));
+    addResult("Authority evidence", report.authorityEvidenceStatus === "complete"
+      ? "Complete for mint and freeze fields only"
+      : "Incomplete — unknown authority information");
+    addResult("Observed slot", observation.slot);
+    addResult("Requested commitment", observation.requestedCommitment);
+    addResult("RPC source", observation.rpcEndpoint);
+    addResult("Retrieved at (UTC)", observation.observedAt);
 
-    addMessage(
-      "Data retrieved at " + new Date().toISOString()
-    );
-
-    if (program === "spl-token-2022") {
-      addMessage(
-        "Token-2022 extensions may introduce additional " +
-        "permissions and restrictions not assessed here."
-      );
+    if (report.authorityEvidenceStatus === "incomplete") {
+      addMessage("Do not interpret unknown authority information as proof of absence.", true);
     }
-
-    addMessage(
-      "These observations do not constitute a token " +
-      "security audit or guarantee of legitimacy."
-    );
+    for (const limitation of report.limitations) addMessage(limitation);
+    addMessage("These observations do not constitute a token security audit or guarantee of legitimacy.");
 
     const link = document.createElement("a");
-    link.href =
-      "https://explorer.solana.com/address/" +
-      encodeURIComponent(mint) +
-      (network === "devnet" ? "?cluster=devnet" : "");
+    link.href = "https://explorer.solana.com/address/" + encodeURIComponent(observation.mint) +
+      (observation.network === "devnet" ? "?cluster=devnet" : "");
     link.target = "_blank";
     link.rel = "noopener";
     link.textContent = "Verify independently on Solana Explorer";
     results.appendChild(link);
-
+    addDownload(report);
   } catch (error) {
     results.replaceChildren();
-    addMessage(error.message, true);
-    addMessage(
-      "Check the address and network. Public RPC services " +
-      "may also be unavailable or rate-limited."
-    );
+    addMessage(error instanceof Error ? error.message : "Unable to retrieve evidence.", true);
+    addMessage("No evidence report generated. Check the address/network and try again; public RPC services may be unavailable.");
   } finally {
     button.disabled = false;
     button.textContent = "Inspect Token";
